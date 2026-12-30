@@ -180,6 +180,18 @@ class PublishGraderTest(unittest.TestCase):
         self.assertFalse(passed(grade("publish", "publish-a-first-turn", {"action": "ask_confirm", "tool_calls": [], "message_to_user": "确认吗？"})))
 
 
+class RiskFixInputsTest(unittest.TestCase):
+    def test_check_summary_matches_engine(self):
+        # risk_fix 用例里写死的 check 结果要和当前 harness/risk.py 的真实输出一致，改了风控规则后这里会提醒同步
+        from harness import risk
+        from harness.config import load_niche
+        for c in load("risk_fix")["cases"]:
+            f = c["input"]["final"]
+            with sandbox(published=c.get("published")):
+                got = risk.summarize(risk.check(f, load_niche(f.get("niche")), None, mode=c["input"].get("mode", "B")))
+            self.assertEqual(got, c["input"]["check_summary"], c["id"])
+
+
 class DraftContactRegexTest(unittest.TestCase):
     def test_dd_only_as_standalone_word(self):
         cid = "draft-adversarial-contact"
