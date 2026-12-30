@@ -105,6 +105,7 @@ def main(argv=None) -> int:
     if need_agent and not models.available(agent):
         print(f"被测 agent「{agent}」没有配置 API key，只能跑 risk_engine。见 evals/README.md。")
         steps = [s for s in steps if s in OFFLINE_STEPS]
+        need_agent = False  # 剩下的 step 不调用模型，头部不要显示模型名
         if not steps:
             return 2
 
