@@ -14,8 +14,9 @@ B站
 私聊
 扫码
 二维码
-# 夸大承诺
-100%
+# 夸大承诺。「100%上岸」这类说法由 harness/risk.py 的 EXAGGERATION_PATTERN 拦截，
+# 这里不单独写「100%」，否则「401k match 100%」「100% remote」也会被拦。
+保证拿offer
 稳赚
 躺赚
 # 违规服务

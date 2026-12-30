@@ -98,7 +98,7 @@ class CallProviderTest(TempRepoTestCase):
         with mock.patch("openai.OpenAI") as OpenAI:
             OpenAI.return_value.chat.completions.create.return_value = fake_completion('{"title": "t", "body": "b"}')
             out = llm.call_provider(llm.PROVIDERS[0], [{"role": "user", "content": "x"}])
-        OpenAI.assert_called_once_with(api_key="sk-test", base_url="https://api.deepseek.com")
+        OpenAI.assert_called_once_with(api_key="sk-test", base_url="https://api.deepseek.com", timeout=60, max_retries=1)
         kwargs = OpenAI.return_value.chat.completions.create.call_args.kwargs
         self.assertEqual(kwargs["model"], "deepseek-chat")
         self.assertEqual(out, {"title": "t", "body": "b", "provider": "deepseek", "model": "deepseek-chat"})
