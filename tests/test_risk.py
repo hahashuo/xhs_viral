@@ -101,6 +101,14 @@ class ContactTest(RiskTestCase):
 
     def test_wechat_id(self):
         self.assert_blocked("wx: hello_123")
+        self.assert_blocked("vx abcdef")
+        self.assert_blocked("加v: career_coach")
+        self.assert_blocked("加v abc123")
+        self.assert_blocked("V：hello2026")
+
+    def test_english_words_starting_with_v_not_flagged(self):
+        body = "RSU vesting 时间表，PTO 和 vacation 怎么谈，录了个 video，VP 面试，Visa 和 value。"
+        self.assertNotIn("引流", self.rules(self.run_check(good_final(body=body))))
 
     def test_dm_bait(self):
         self.assert_blocked("需要模板的私信我")
@@ -218,3 +226,13 @@ class SummaryTest(RiskTestCase):
         self.assertIn("建议注意（1）", s)
         self.assertTrue(risk.blocked(issues))
         self.assertFalse(risk.blocked(issues[1:]))
+
+
+class ExaggerationWordsTest(RiskTestCase):
+    def test_plain_100_percent_allowed(self):
+        for body in ("公司 401k match 100%，前 6% 全额匹配。", "100% remote 的岗位越来越少"):
+            self.assertNotIn("敏感词", self.rules(self.run_check(good_final(body=body))), body)
+
+    def test_guarantee_phrases_blocked(self):
+        for body in ("跟着做100%上岸", "100% 拿 offer 的简历模板", "被裁后这样做100%不亏", "百分百通过", "保证拿offer"):
+            self.assertIn("敏感词", self.rules(self.run_check(good_final(body=body))), body)

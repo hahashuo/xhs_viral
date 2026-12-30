@@ -35,6 +35,32 @@ class VariantsCmdTest(CliTestCase):
         self.assertIn("[deepseek] 「标题A」", out)
         self.assertIn("[doubao] 失败", out)
 
+    def test_reads_idea_and_brief_from_files(self):
+        (self.root / "idea.txt").write_text("\ufeff$150k 起薪怎么谈\n", encoding="utf-8")
+        (self.root / "brief.md").write_text("钩子：base $150k\n要点：三步", encoding="utf-8")
+        fake = [{"provider": "deepseek", "title": "标题A"}]
+        with mock.patch("harness.llm.generate_variants", return_value=fake) as gen:
+            code, _ = self.run_cli("variants", "--idea-file", str(self.root / "idea.txt"),
+                                   "--brief-file", str(self.root / "brief.md"))
+        self.assertEqual(code, 0)
+        self.assertEqual(gen.call_args.args[1:], ("$150k 起薪怎么谈", "钩子：base $150k\n要点：三步"))
+        d = next((self.root / "drafts").iterdir())
+        self.assertEqual((d / "idea.md").read_text(encoding="utf-8").strip(), "$150k 起薪怎么谈")
+
+    def test_missing_idea(self):
+        code, _ = self.run_cli("variants")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(list((self.root / "drafts").iterdir()), [])
+
+    def test_idea_and_idea_file_conflict(self):
+        (self.root / "idea.txt").write_text("x", encoding="utf-8")
+        code, _ = self.run_cli("variants", "y", "--idea-file", str(self.root / "idea.txt"))
+        self.assertNotEqual(code, 0)
+
+    def test_missing_brief_file(self):
+        code, _ = self.run_cli("variants", "x", "--brief-file", str(self.root / "nope.md"))
+        self.assertNotEqual(code, 0)
+
     def test_unknown_niche(self):
         code, _ = self.run_cli("variants", "x", "--niche", "不存在")
         self.assertNotEqual(code, 0)

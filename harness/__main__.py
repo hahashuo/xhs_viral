@@ -4,21 +4,40 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 
 from . import risk
 from .config import load_niche, load_settings, append_published, read_published
 from .draft import load_final, new_draft_dir, resolve_draft, save_json
 
 
+def read_text_arg(value: str | None, file: str | None, label: str) -> str:
+    """从命令行参数或文件读取文字。
+
+    /idea 用文件传 idea 和选题策划：经过 shell 时，双引号里的 $150k 会被展开成 50k。
+    """
+    if value and file:
+        sys.exit(f"{label} 只能用参数或文件中的一种。")
+    if file:
+        try:
+            return Path(file).read_text(encoding="utf-8-sig").strip()  # utf-8-sig：兼容记事本保存的带 BOM 文件
+        except OSError as e:
+            sys.exit(f"读不到{label}文件 {file}：{e}")
+    return (value or "").strip()
+
+
 def cmd_variants(args) -> None:
     from .llm import generate_variants
 
+    idea = read_text_arg(args.idea, args.idea_file, "idea")
+    brief = read_text_arg(args.brief, args.brief_file, "选题策划")
+    if not idea:
+        sys.exit("idea 为空：传入 idea 或用 --idea-file 指定文件。")
     niche = load_niche(args.niche)
-    draft = new_draft_dir(args.idea)
-    brief = args.brief or ""
+    draft = new_draft_dir(idea)
     if brief:
         (draft / "brief.md").write_text(brief + "\n", encoding="utf-8")
-    results = generate_variants(niche, args.idea, brief)
+    results = generate_variants(niche, idea, brief)
     for r in results:
         save_json(draft / "variants" / f"{r['provider']}.json", r)
         status = "失败：" + r["error"] if "error" in r else f"「{r.get('title', '')}」"
@@ -92,8 +111,10 @@ def main(argv=None) -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("variants", help="用 DeepSeek 和豆包生成初稿")
-    p.add_argument("idea")
+    p.add_argument("idea", nargs="?", help="idea 文字；含 $ 等符号时改用 --idea-file")
+    p.add_argument("--idea-file", help="从 UTF-8 文件读取 idea")
     p.add_argument("--brief", help="Claude 写的选题策划")
+    p.add_argument("--brief-file", help="从 UTF-8 文件读取选题策划（推荐）")
     p.add_argument("--niche")
     p.set_defaults(func=cmd_variants)
 

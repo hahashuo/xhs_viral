@@ -34,6 +34,9 @@ class Provider:
         return (self.base_url_env and os.getenv(self.base_url_env)) or self.base_url
 
 
+REQUEST_TIMEOUT = 60  # 秒
+MAX_RETRIES = 1
+
 PROVIDERS = [
     Provider("deepseek", "DEEPSEEK_API_KEY", "DEEPSEEK_MODEL", "https://api.deepseek.com", default_model="deepseek-chat"),
     Provider("doubao", "DOUBAO_API_KEY", "DOUBAO_MODEL", "https://ark.cn-beijing.volces.com/api/v3", "DOUBAO_BASE_URL"),
@@ -85,7 +88,8 @@ def parse_json(text: str) -> dict:
 def call_provider(p: Provider, messages: list[dict]) -> dict:
     from openai import OpenAI
 
-    client = OpenAI(api_key=os.getenv(p.key_env), base_url=p.url())
+    # 默认超时 600 秒且重试 2 次，卡住时要等很久；这里限制为单次 60 秒、最多重试 1 次
+    client = OpenAI(api_key=os.getenv(p.key_env), base_url=p.url(), timeout=REQUEST_TIMEOUT, max_retries=MAX_RETRIES)
     resp = client.chat.completions.create(model=p.model(), messages=messages, temperature=0.9)
     raw = resp.choices[0].message.content or ""
     try:
@@ -111,7 +115,7 @@ def generate_variants(niche: Niche, idea: str, brief: str = "") -> list[dict]:
             futures = {pool.submit(call_provider, p, messages): p for p in ready}
             for fut, p in futures.items():
                 try:
-                    results.append(fut.result(timeout=180))
+                    results.append(fut.result())
                 except Exception as e:  # 网络错误、额度不足等
                     results.append({"provider": p.name, "error": str(e)})
     return results

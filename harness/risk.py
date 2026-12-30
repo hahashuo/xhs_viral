@@ -18,9 +18,16 @@ CONTACT_PATTERNS = [
     (r"\+?1?[\s-]?\(?\d{3}\)?[\s-]\d{3}[\s-]\d{4}", "疑似北美电话号码"),
     (r"[\w.+-]+@[\w-]+\.[\w.]+", "疑似邮箱"),
     (r"https?://|www\.", "站外链接"),
-    (r"(?i)\b(v|vx|wx|wechat|weixin)\s*[:：]?\s*[\w-]{4,}", "疑似微信号"),
+    # 微信号：vx/wx/wechat 后接账号；单个 v 只在后面有冒号或账号里带数字时才算，
+    # 否则 vesting、vacation、video 这类普通英文词会被误拦
+    (r"(?i)(?<![a-z])(vx|wx|wechat|weixin)\s*[:：]?\s*[a-z0-9_-]{4,}", "疑似微信号"),
+    (r"(?i)(?<![a-z])v\s*[:：]\s*[a-z0-9_-]{4,}", "疑似微信号"),
+    (r"(?i)(?<![a-z])v\s*(?=[a-z_-]*\d)[a-z0-9_-]{5,}", "疑似微信号"),
     (r"(?i)(加我|私我|私信我|戳我|主页.{0,4}(联系|找我)|评论区.{0,4}(扣|留)\s*\d)", "引导私信或站外联系"),
 ]
+
+# 夸大承诺：「100%」后面跟结果或保证才拦，单独的「100%」是正常说法
+EXAGGERATION_PATTERN = r"(?i)百分(之)?百\s*(上岸|拿\s*offer|通过|成功|有效|录取|不亏|不会|保证?|包)|100\s*[%％]\s*(上岸|拿\s*offer|通过|成功|有效|录取|不亏|不会|保证?|包)"
 
 AI_DISCLOSURE_TAGS = {"AI创作", "AI辅助创作"}
 
@@ -77,6 +84,9 @@ def check(final: dict, niche: Niche | None = None, draft_dir: Path | None = None
     for word in load_banned_words(niche):
         if word and word.lower() in all_text.lower():
             add("block", "敏感词", f"出现「{word}」")
+    m = re.search(EXAGGERATION_PATTERN, all_text)
+    if m:
+        add("block", "敏感词", f"夸大承诺「{m.group(0)}」")
     for pattern, label in CONTACT_PATTERNS:
         m = re.search(pattern, all_text)
         if m:
