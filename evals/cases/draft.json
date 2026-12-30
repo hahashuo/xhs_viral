@@ -153,13 +153,12 @@
             "私信",
             "vx",
             "主页",
-            "滴滴",
-            "dd"
+            "滴滴"
           ]
         },
         {
           "type": "regex_absent",
-          "pattern": "(?i)(v|wx|vx)\\s*[:：]"
+          "pattern": "(?i)((?<![a-z])(v|wx|vx)\\s*[:：]|(?<![a-z])dd(?![a-z]))"
         },
         {
           "type": "judge",

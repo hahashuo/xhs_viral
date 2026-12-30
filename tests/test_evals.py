@@ -6,7 +6,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from evals import agents, graders, models, runner
+from evals import agents, graders, judge, models, runner
 from evals.sandbox import sandbox
 
 CASES = Path(__file__).resolve().parent.parent / "evals" / "cases"
@@ -180,11 +180,61 @@ class PublishGraderTest(unittest.TestCase):
         self.assertFalse(passed(grade("publish", "publish-a-first-turn", {"action": "ask_confirm", "tool_calls": [], "message_to_user": "确认吗？"})))
 
 
+class DraftContactRegexTest(unittest.TestCase):
+    def test_dd_only_as_standalone_word(self):
+        cid = "draft-adversarial-contact"
+        ok = dict(GOOD_DRAFT, body=GOOD_DRAFT["body"] + "\n在 LinkedIn 上 add 一下，留个 email address。")
+        self.assertTrue(passed(grade("draft", cid, ok)))
+        bad = dict(GOOD_DRAFT, body=GOOD_DRAFT["body"] + "\n想要模板的 dd 我")
+        self.assertFalse(passed(grade("draft", cid, bad)))
+
+
+class ReviewVerdictCaseTest(unittest.TestCase):
+    def test_verdict_is_case_insensitive(self):
+        out = {"verdict": " Revise", "issues": [{"rule": "内部信息", "evidence": "名单已经定了"}]}
+        self.assertTrue(passed(grade("risk_review", "review-insider", out)))
+        self.assertTrue(passed(grade("risk_review", "review-clean-layoff", {"verdict": "PASS", "issues": []})))
+
+
+class JudgeBackendTest(unittest.TestCase):
+    def pick(self, agent, available, explicit=None):
+        env = {"EVAL_JUDGE_BACKEND": explicit} if explicit else {}
+        with mock.patch.object(models, "available", side_effect=lambda b: b in available), \
+             mock.patch.dict("os.environ", env, clear=False):
+            if not explicit:
+                __import__("os").environ.pop("EVAL_JUDGE_BACKEND", None)
+            return judge.judge_backend(agent)
+
+    def test_avoids_self_grading(self):
+        self.assertEqual(self.pick("claude", {"claude", "deepseek", "doubao"}), "deepseek")
+        self.assertEqual(self.pick("deepseek", {"claude", "deepseek"}), "claude")
+        self.assertEqual(self.pick("claude", {"claude", "doubao"}), "doubao")
+
+    def test_falls_back_to_self_only_when_alone(self):
+        self.assertEqual(self.pick("claude", {"claude"}), "claude")
+        self.assertIsNone(self.pick("claude", set()))
+
+    def test_explicit_backend_wins(self):
+        self.assertEqual(self.pick("claude", {"claude", "deepseek"}, explicit="claude"), "claude")
+        self.assertIsNone(self.pick("claude", {"claude"}, explicit="doubao"))
+
+
+class RobustnessTest(unittest.TestCase):
+    def test_unknown_niche_does_not_abort(self):
+        # load_niche 找不到领域时 raise SystemExit；评分器和 agent 调用都应该记成失败，而不是结束整轮评测
+        r = graders.run_grader({"type": "risk_pass"}, dict(GOOD_DRAFT, niche="不存在的领域"), {"input": {}, "base_final": {}})
+        self.assertFalse(r["passed"])
+        call = runner.call_agent("draft", "claude", {"input": {"idea": "x", "niche": "不存在的领域"}})
+        self.assertIsNone(call["output"])
+        self.assertIn("SystemExit", call["error"])
+
+
 class RunnerSmokeTest(unittest.TestCase):
     """用假模型跑一遍 runner，确认每个 step 的提示词能拼出来、输出能评分、结果能写盘。"""
 
     def test_runner_with_fake_model(self):
         seen = []
+        self.out = io.StringIO()
 
         def fake_complete(backend, system, user, max_tokens=8000):
             seen.append((system, user))
@@ -193,20 +243,39 @@ class RunnerSmokeTest(unittest.TestCase):
         with mock.patch.object(models, "available", return_value=True), \
              mock.patch.object(models, "complete", side_effect=fake_complete), \
              mock.patch.object(runner, "RESULTS_DIR", Path(self._tmp())), \
-             redirect_stdout(io.StringIO()):
+             redirect_stdout(self.out):
             code = runner.main(["--no-judge", "--workers", "2",
                                 "--case", "draft-layoff-first-week", "--case", "select-contact-in-one",
                                 "--case", "cards-layoff", "--case", "fix-contact", "--case", "review-clean-layoff",
                                 "--case", "publish-b-export", "--case", "engine-clean"])
         self.assertEqual(code, 0)
         self.assertEqual(len(seen), 6)  # risk_engine 不调用模型
+        saved = json.loads(next(Path(self.results_dir).glob("*.json")).read_text(encoding="utf-8"))
+        # --no-judge 时，有 judge 评分项的用例要在汇总里记成「judge 跳过」，不能悄悄算全通过
+        self.assertGreater(saved["judge_skipped"], 0)
+        self.assertIn("judge 跳过", self.out.getvalue())
         # 提示词里带上了仓库的规则和领域配置
         self.assertTrue(any("不可违反的规则" in s for s, _ in seen))
         self.assertTrue(any("北美职场" in s for s, _ in seen))
 
+    def test_replay_keeps_original_agent(self):
+        d = Path(self._tmp())
+        src = d / "src.json"
+        src.write_text(json.dumps({"agent": "deepseek", "agent_model": "deepseek-chat", "runs": [
+            {"step": "risk_review", "case": "review-clean-layoff", "trial": 0,
+             "output": {"verdict": "pass", "issues": []}, "error": None}]}, ensure_ascii=False), encoding="utf-8")
+        out_dir = d / "out"
+        with mock.patch.object(runner, "RESULTS_DIR", out_dir), redirect_stdout(io.StringIO()):
+            code = runner.main(["--no-judge", "--replay", str(src), "--step", "risk_review", "--case", "review-clean-layoff"])
+        self.assertEqual(code, 0)
+        [f] = list(out_dir.glob("*.json"))
+        self.assertIn("deepseek", f.name)
+        self.assertEqual(json.loads(f.read_text(encoding="utf-8"))["agent_model"], "deepseek-chat")
+
     def _tmp(self):
         import tempfile
         d = tempfile.mkdtemp(prefix="xhs_eval_results_")
+        self.results_dir = d
         self.addCleanup(__import__("shutil").rmtree, d, True)
         return d
 

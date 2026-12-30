@@ -24,13 +24,15 @@
 
 | 变量 | 用途 | 必需？ |
 | --- | --- | --- |
-| `ANTHROPIC_API_KEY` | 用 Claude 当被测 agent（`--agent claude`，默认）和 judge | 跑 Claude 或用默认 judge 时需要 |
+| `ANTHROPIC_API_KEY` | 用 Claude 当被测 agent（`--agent claude`，默认）或 judge | 跑 Claude 时需要 |
 | `DEEPSEEK_API_KEY` | 用 DeepSeek 当被测 agent 或 judge | 可选，和发笔记用的是同一个 |
 | `DOUBAO_API_KEY`、`DOUBAO_MODEL` | 用豆包当被测 agent 或 judge | 可选，同上 |
 | `EVAL_CLAUDE_MODEL` | 评测用的 Claude 模型，默认 `claude-opus-5-5` | 可选 |
-| `EVAL_JUDGE_BACKEND` | judge 用 `claude`（默认）/ `deepseek` / `doubao` | 可选 |
+| `EVAL_JUDGE_BACKEND` | 指定 judge 用 `claude` / `deepseek` / `doubao` | 可选，不设时自动选（见下） |
 
-Claude Code 里写 Claude 版初稿用的是你的 Claude Code 订阅，不需要 API key；评测要自动跑几十次，所以需要单独的 API key。没有 judge 的 key 时，judge 评分项会跳过，只看代码评分。
+Claude Code 里写 Claude 版初稿用的是你的 Claude Code 订阅，不需要 API key；评测要自动跑几十次，所以需要单独的 API key。没设 `EVAL_JUDGE_BACKEND` 时，judge 自动选一个**和被测 agent 不同**、且配了 key 的后端（顺序 claude → deepseek → doubao），避免自己给自己打分。比如 `--agent claude` 时 judge 用 DeepSeek。只有被测 agent 自己的 key 可用时才会退回自评，runner 会打印提示。
+
+一个 judge 都没有（或用了 `--no-judge`）时，judge 评分项跳过，用例只按代码评分算通过。汇总表的「judge跳过」一列会写出跳过了几次，这时的通过率不能和有 judge 的结果直接比。
 
 ## 怎么跑
 
@@ -52,7 +54,7 @@ python -m evals --replay evals/results/<文件>.json   # 不调用 agent，用�
 
 ## 费用
 
-全部跑一遍约 41 次 agent 调用 + 约 18 次 judge 调用。用 Claude 做 agent 和 judge 大约 0.5–1 美元一次；用 DeepSeek 做 agent 便宜得多。建议改了指令或领域配置后跑一次，不用每天跑。
+全部跑一遍约 41 次 agent 调用 + 约 18 次 judge 调用。用 Claude 做 agent 大约 0.5–1 美元一次（judge 另算，用 DeepSeek 做 judge 很便宜）；用 DeepSeek 做 agent 便宜得多。建议改了指令或领域配置后跑一次，不用每天跑。
 
 ## 加用例
 

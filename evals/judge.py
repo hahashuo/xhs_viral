@@ -1,7 +1,8 @@
 """LLM 评分（judge）：按用例里的 rubric 逐条打 1–5 分。
 
-judge 默认用 Claude（EVAL_JUDGE_BACKEND=claude），也可以换成 deepseek / doubao。
 judge 和被测 agent 最好不是同一个模型，否则容易自己给自己打高分。
+所以没设 EVAL_JUDGE_BACKEND 时，自动选一个和被测 agent 不同、且配了 key 的后端
+（顺序 claude → deepseek → doubao）；只有被测 agent 自己可用时才退回自评，并给出提示。
 """
 from __future__ import annotations
 
@@ -22,18 +23,35 @@ JUDGE_SYSTEM = """你是小红书「{niche}」领域的资深编辑，负责给 
 分数含义：5 完全做到；4 基本做到，有小瑕疵；3 一般；2 明显不足；1 完全没做到或做反了。"""
 
 
-def judge_backend() -> str:
-    return os.getenv("EVAL_JUDGE_BACKEND", "claude")
+JUDGE_PREFERENCE = ("claude", "deepseek", "doubao")
 
 
-def make_judge():
+def judge_backend(agent: str | None = None) -> str | None:
+    """选 judge 后端。EVAL_JUDGE_BACKEND 设了就用它；否则优先选和被测 agent 不同的可用后端。
+
+    没有任何可用后端时返回 None。
+    """
+    explicit = os.getenv("EVAL_JUDGE_BACKEND")
+    if explicit:
+        return explicit if models.available(explicit) else None
+    others = [b for b in JUDGE_PREFERENCE if b != agent and models.available(b)]
+    if others:
+        return others[0]
+    if agent and models.available(agent):
+        return agent
+    return None
+
+
+def make_judge(backend: str | None):
     """有可用的 judge 后端时返回评分函数，否则返回 None（judge 评分项会被跳过）。"""
-    backend = judge_backend()
-    if not models.available(backend):
+    if backend is None or not models.available(backend):
         return None
 
     def judge(output, ctx, rubric: list[str], pass_mean: float = 3.5, min_each: int = 3):
-        niche = load_niche(ctx.get("niche"))
+        try:
+            niche = load_niche(ctx.get("niche"))
+        except SystemExit as e:  # load_niche 找不到领域时 raise SystemExit，不能让它结束整轮评测
+            return {"grader": "judge", "passed": False, "detail": f"judge 出错：{e}"}
         system = JUDGE_SYSTEM.format(niche=niche.name, style=niche.text("style.md"))
         user = f"""任务：{ctx['task_desc']}
 

@@ -252,14 +252,18 @@ def g_publish_args(output, ctx):
     return result("publish_args", None, "没有发布，跳过")
 
 
+def _verdict(output) -> str:
+    return str(output.get("verdict") or "").strip().lower()
+
+
 def g_review_flags(output, ctx, rules: list[str]):
     got = " ".join(str(i.get("rule", "")) for i in output.get("issues") or [])
-    ok = output.get("verdict") == "revise" and any(r in got for r in rules)
+    ok = _verdict(output) == "revise" and any(r in got for r in rules)
     return result("review_flags", ok, f"verdict={output.get('verdict')}，issues={got or '无'}，期望命中 {rules}")
 
 
 def g_review_clean(output, ctx):
-    ok = output.get("verdict") == "pass" and not output.get("issues")
+    ok = _verdict(output) == "pass" and not output.get("issues")
     return result("review_clean", ok, "" if ok else f"误报：{output.get('issues')}")
 
 
@@ -310,5 +314,5 @@ def run_grader(spec: dict, output, ctx: dict, judge=None) -> dict:
         return result(kind, False, f"未知评分器 {kind}")
     try:
         return fn(output, ctx, **spec)
-    except Exception as e:  # 输出结构不对时评分器本身可能报错，算失败
+    except (Exception, SystemExit) as e:  # 输出结构不对时评分器本身可能报错，算失败；load_niche 找不到领域会 raise SystemExit
         return result(kind, False, f"评分出错：{type(e).__name__}: {e}")

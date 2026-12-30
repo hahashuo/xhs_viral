@@ -42,12 +42,19 @@ def run_engine(case: dict) -> dict:
     return {"issues": risk.check(final, load_niche(final.get("niche")), None, mode=case["input"].get("mode", "B"))}
 
 
+def run_engine_safe(case: dict) -> dict:
+    try:
+        return {"output": run_engine(case), "error": None, "seconds": 0}
+    except (Exception, SystemExit) as e:
+        return {"output": None, "error": f"{type(e).__name__}: {e}", "seconds": 0}
+
+
 def call_agent(step: str, backend: str, case: dict) -> dict:
     t0 = time.time()
     try:
         out = agents.STEPS[step](backend, case["input"])
         err = None
-    except Exception as e:
+    except (Exception, SystemExit) as e:  # load_niche 找不到领域时 raise SystemExit，不能让它结束整轮评测
         out, err = None, f"{type(e).__name__}: {e}"
     return {"output": out, "error": err, "seconds": round(time.time() - t0, 1)}
 
@@ -85,19 +92,31 @@ def main(argv=None) -> int:
 
     steps = args.step or STEP_ORDER
     replay = None
+    agent = args.agent
+    agent_model = None
     if args.replay:
-        replay = {(r["step"], r["case"], r["trial"]): r for r in json.loads(Path(args.replay).read_text(encoding="utf-8"))["runs"]}
+        saved = json.loads(Path(args.replay).read_text(encoding="utf-8"))
+        replay = {(r["step"], r["case"], r["trial"]): r for r in saved["runs"]}
+        # 结果文件按原来跑的那个 agent 记录，不按 --agent 的默认值
+        agent = saved.get("agent") or args.agent
+        agent_model = saved.get("agent_model")
 
     need_agent = not replay and any(s not in OFFLINE_STEPS for s in steps)
-    if need_agent and not models.available(args.agent):
-        print(f"被测 agent「{args.agent}」没有配置 API key，只能跑 risk_engine。见 evals/README.md。")
+    if need_agent and not models.available(agent):
+        print(f"被测 agent「{agent}」没有配置 API key，只能跑 risk_engine。见 evals/README.md。")
         steps = [s for s in steps if s in OFFLINE_STEPS]
         if not steps:
             return 2
 
-    judge = None if args.no_judge else make_judge()
-    print(f"被测 agent：{args.agent}（{models.model_name(args.agent) if need_agent else '-'}）  "
-          f"judge：{judge_backend() + '（' + models.model_name(judge_backend()) + '）' if judge else '无，judge 项跳过'}")
+    if agent_model is None:
+        agent_model = models.model_name(agent) if need_agent else "-"
+    jb = None if args.no_judge else judge_backend(agent)
+    judge = make_judge(jb)
+    print(f"被测 agent：{agent}（{agent_model}）  "
+          f"judge：{jb + '（' + models.model_name(jb) + '）' if judge else '无，judge 项跳过'}")
+    if judge and jb == agent:
+        print(f"⚠ judge 和被测 agent 都是 {jb}，等于自己给自己打分，分数会偏高。"
+              f"配上另一个后端的 key，或用 EVAL_JUDGE_BACKEND 指定。")
 
     runs = []
     pool = ThreadPoolExecutor(max_workers=args.workers)
@@ -117,7 +136,7 @@ def main(argv=None) -> int:
                 elif step in OFFLINE_STEPS:
                     jobs[(c["id"], t)] = None
                 else:
-                    jobs[(c["id"], t)] = pool.submit(call_agent, step, args.agent, c)
+                    jobs[(c["id"], t)] = pool.submit(call_agent, step, agent, c)
 
         pending = []
         for c in cases:
@@ -125,7 +144,7 @@ def main(argv=None) -> int:
                 job = jobs[(c["id"], t)]
                 if step in OFFLINE_STEPS and replay is None:
                     with sandbox(published=c.get("published")):
-                        call = {"output": run_engine(c), "error": None, "seconds": 0}
+                        call = run_engine_safe(c)
                 elif job is None:
                     print(f"  ? {c['id']}：结果文件里没有这条，跳过")
                     continue
@@ -143,7 +162,8 @@ def main(argv=None) -> int:
             runs.append({"step": step, "case": c["id"], "trial": t, "passed": ok, "known_gap": c.get("known_gap", False),
                          "output": call["output"], "error": call["error"], "seconds": call["seconds"], "grades": results})
             mark = "✓" if ok else ("·" if c.get("known_gap") else "✗")
-            print(f"  {mark} {c['id']}" + (f" [trial {t + 1}]" if args.trials > 1 else ""))
+            note = "（judge 跳过，只看代码评分）" if ok and judge_skipped(runs[-1]) else ""
+            print(f"  {mark} {c['id']}" + (f" [trial {t + 1}]" if args.trials > 1 else "") + note)
             for r in results:
                 if r["passed"] is False:
                     print(f"      ✗ {r['grader']}：{r['detail']}")
@@ -152,9 +172,11 @@ def main(argv=None) -> int:
     summary = summarize(runs, steps, args.trials)
     print("\n" + summary["text"])
     RESULTS_DIR.mkdir(exist_ok=True)
-    out = RESULTS_DIR / f"{datetime.now():%Y%m%d-%H%M%S}-{args.agent}.json"
-    out.write_text(json.dumps({"agent": args.agent, "agent_model": models.model_name(args.agent),
-                               "judge": judge_backend() if judge else None, "trials": args.trials,
+    suffix = "-replay" if replay is not None else ""
+    out = RESULTS_DIR / f"{datetime.now():%Y%m%d-%H%M%S}-{agent}{suffix}.json"
+    out.write_text(json.dumps({"agent": agent, "agent_model": agent_model,
+                               "judge": jb if judge else None, "trials": args.trials,
+                               "judge_skipped": summary["judge_skipped"],
                                "summary": summary["table"], "runs": runs}, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"\n详细结果：{out}")
     if args.fail_under is not None and summary["overall"] < args.fail_under:
@@ -162,9 +184,14 @@ def main(argv=None) -> int:
     return 0
 
 
+def judge_skipped(run: dict) -> bool:
+    """这条用例有 judge 评分项但没打分（没配 judge 或用了 --no-judge）。"""
+    return any(g.get("grader") == "judge" and g.get("passed") is None for g in run.get("grades") or [])
+
+
 def summarize(runs: list, steps: list, trials: int) -> dict:
-    table, lines = [], ["step            用例  pass@1   pass^k  已知缺口"]
-    total_pass = total = 0
+    table, lines = [], ["step            用例  pass@1   pass^k  judge跳过  已知缺口"]
+    total_pass = total = skipped_total = 0
     for step in steps:
         rs = [r for r in runs if r["step"] == step and not r["known_gap"]]
         gaps = [r for r in runs if r["step"] == step and r["known_gap"]]
@@ -175,12 +202,18 @@ def summarize(runs: list, steps: list, trials: int) -> dict:
         pk = sum(all(r["passed"] for r in rs if r["case"] == i) for i in ids) / len(ids) if ids else 0
         gap_ids = sorted({r["case"] for r in gaps})
         gap_fixed = sum(all(r["passed"] for r in gaps if r["case"] == i) for i in gap_ids)
+        skipped = sum(judge_skipped(r) for r in rs)
         total_pass += sum(r["passed"] for r in rs)
         total += len(rs)
+        skipped_total += skipped
         table.append({"step": step, "cases": len(ids), "pass@1": round(p1, 3), "pass^k": round(pk, 3),
-                      "known_gaps": len(gap_ids), "known_gaps_now_passing": gap_fixed})
+                      "judge_skipped": skipped, "known_gaps": len(gap_ids), "known_gaps_now_passing": gap_fixed})
         gap_txt = f"{gap_fixed}/{len(gap_ids)} 已修复" if gap_ids else "-"
-        lines.append(f"{step:<15} {len(ids):>4}  {p1:>6.0%}  {pk:>6.0%}  {gap_txt}")
+        skip_txt = f"{skipped}/{len(rs)}" if skipped else "-"
+        lines.append(f"{step:<15} {len(ids):>4}  {p1:>6.0%}  {pk:>6.0%}  {skip_txt:>9}  {gap_txt}")
     overall = total_pass / total if total else 0
     lines.append(f"{'总计':<14} {total:>4}  {overall:>6.0%}" + (f"   （k={trials}）" if trials > 1 else ""))
-    return {"text": "\n".join(lines), "table": table, "overall": overall}
+    if skipped_total:
+        lines.append(f"⚠ {skipped_total} 次运行的 judge 评分项没打分，这些用例只按代码评分算通过，"
+                     f"通过率不能和有 judge 的结果直接比。")
+    return {"text": "\n".join(lines), "table": table, "overall": overall, "judge_skipped": skipped_total}
